@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Game of Life — 200 x 100</title>
+  <style>
+    html, body {
+      height: 100%;
+      margin: 0;
+      background: #111;
+      color: #eee;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;
+      overflow: hidden;
+    }
+
+    #app {
+      display: grid;
+      grid-template-rows: auto 1fr;
+      height: 100vh;
+      width: 100vw;
+    }
+
+    header {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      padding: 8px;
+      background: rgba(0,0,0,0.5);
+      position: relative;
+      z-index: 10;
+    }
+
+    header > * { font-size: 14px; }
+    button { padding: 6px 10px; border-radius: 6px; border: none; cursor: pointer; }
+    button:hover { filter: brightness(1.1); }
+
+    #controls { display: flex; gap: 8px; align-items: center; }
+
+    #canvas-wrap {
+      display:flex;
+      align-items:center;
+      justify-content:center;
+      width:100%;
+      height:100%;
+    }
+
+    canvas { display:block; background:#0b0b0b; }
+
+    .small { font-size: 12px; opacity: 0.9 }
+    input[type=range] { width:120px; }
+
+    .info { margin-left: 8px; font-size:12px; opacity:0.85 }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <header>
+      <div id="controls">
+        <button id="startBtn">Start</button>
+        <button id="stepBtn">Step</button>
+        <button id="randBtn">Randomize</button>
+        <button id="clearBtn">Clear</button>
+        <label class="small">Speed <input id="speed" type="range" min="1" max="60" value="10"></label>
+        <label class="small">Density <input id="density" type="range" min="1" max="100" value="20"></label>
+      </div>
+      <div class="info" id="status">200 × 100 — paused — gen: 0 — alive: 0</div>
+    </header>
+
+    <div id="canvas-wrap">
+      <canvas id="gol"></canvas>
+    </div>
+  </div>
+
+  <script>
+    // Configuration
+    const COLS = 200;
+    const ROWS = 100;
+
+    const canvas = document.getElementById('gol');
+    const ctx = canvas.getContext('2d');
+
+    const startBtn = document.getElementById('startBtn');
+    const stepBtn = document.getElementById('stepBtn');
+    const randBtn = document.getElementById('randBtn');
+    const clearBtn = document.getElementById('clearBtn');
+    const speedInput = document.getElementById('speed');
+    const densityInput = document.getElementById('density');
+    const statusEl = document.getElementById('status');
+
+    // Grids: use Uint8Array for performance (0 = dead, 1 = alive)
+    let grid = new Uint8Array(COLS * ROWS);
+    let nextGrid = new Uint8Array(COLS * ROWS);
+
+    let running = false;
+    let generation = 0;
+    let aliveCount = 0;
+    let fps = 10; // updates per second
+    let lastTick = 0;
+
+    // Determine square cell size that fits in viewport while keeping squares.
+    function resizeCanvas() {
+      // Choose integer cell size so squares remain perfect and grid fits in viewport.
+      const maxW = window.innerWidth;
+      const maxH = window.innerHeight - document.querySelector('header').offsetHeight;
+      const cellSize = Math.floor(Math.min(maxW / COLS, maxH / ROWS));
+      // If cellSize is at least 1, set canvas to exact grid pixels; otherwise fall back to scaling.
+      if (cellSize >= 1) {
+        canvas.width = COLS * cellSize;
+        canvas.height = ROWS * cellSize;
+        canvas.style.width = canvas.width + 'px';
+        canvas.style.height = canvas.height + 'px';
+        ctx.setTransform(1,0,0,1,0,0);
+        ctx.imageSmoothingEnabled = false;
+      } else {
+        // Extremely small viewport — use fractional sizes and scale drawing.
+        canvas.width = COLS;
+        canvas.height = ROWS;
+        canvas.style.width = window.innerWidth + 'px';
+        canvas.style.height = (window.innerHeight - document.querySelector('header').offsetHeight) + 'px';
+        // scale so each logical cell maps to fractional pixels on screen
+        ctx.setTransform(canvas.width / COLS, 0, 0, canvas.height / ROWS, 0, 0);
+        ctx.imageSmoothingEnabled = false;
+      }
+      render();
+    }
+
+    // Index helper
+    function idx(x,y){
+      return ((y + ROWS) % ROWS) * COLS + ((x + COLS) % COLS);
+    }
+
+    // Randomize with density percent
+    function randomize(density = 20) {
+      aliveCount = 0;
+      const thresh = density / 100;
+      for (let i = 0; i < grid.length; i++) {
+        grid[i] = Math.random() < thresh ? 1 : 0;
+        aliveCount += grid[i];
+      }
+      generation = 0;
+      render();
+      updateStatus();
+    }
+
+    function clearGrid(){
+      grid.fill(0);
+      nextGrid.fill(0);
+      aliveCount = 0;
+      generation = 0;
+      render();
+      updateStatus();
+    }
+
+    // Compute one generation (Moore neighborhood, wrapping edges)
+    function step() {
+      aliveCount = 0;
+      for (let y = 0; y < ROWS; y++){
+        for (let x = 0; x < COLS; x++){
+          const i = idx(x,y);
+          let n = 0;
+          // unroll neighbor checks for speed
+          n += grid[idx(x-1,y-1)]; n += grid[idx(x,y-1)]; n += grid[idx(x+1,y-1)];
+          n += grid[idx(x-1,y)];                         n += grid[idx(x+1,y)];
+          n += grid[idx(x-1,y+1)]; n += grid[idx(x,y+1)]; n += grid[idx(x+1,y+1)];
+
+          const alive = grid[i] === 1;
+          let next = 0;
+          if (alive) {
+            next = (n === 2 || n === 3) ? 1 : 0;
+          } else {
+            next = (n === 3) ? 1 : 0;
+          }
+          nextGrid[i] = next;
+          aliveCount += next;
+        }
+      }
+      // swap buffers
+      const tmp = grid;
+      grid = nextGrid;
+      nextGrid = tmp;
+      generation++;
+      render();
+      updateStatus();
+    }
+
+    // Render the grid to the canvas. Alive cells are filled squares; dead cells are dark.
+    function render(){
+      const w = canvas.width;
+      const h = canvas.height;
+      // clear
+      ctx.fillStyle = '#0b0b0b';
+      ctx.fillRect(0,0, canvas.width, canvas.height);
+
+      // Compute drawing cell size in canvas coordinate space (accounts for setTransform)
+      const cellW = canvas.width / COLS;
+      const cellH = canvas.height / ROWS;
+
+      // alive color and grid stroke
+      ctx.fillStyle = '#fff'; // living cell color
+      // draw cells
+      for (let y = 0; y < ROWS; y++){
+        for (let x = 0; x < COLS; x++){
+          if (grid[y * COLS + x]){
+            ctx.fillRect(x * cellW, y * cellH, cellW, cellH);
+          }
+        }
+      }
+
+      // Optional thin grid lines when cellW and cellH are large enough
+      if (cellW >= 4 && cellH >= 4){
+        ctx.strokeStyle = 'rgba(255,255,255,0.03)';
+        ctx.lineWidth = 0.5;
+        for (let x = 0; x <= COLS; x++){
+          const xpos = x * cellW + 0.5; // subpixel to keep lines crisp
+          ctx.beginPath(); ctx.moveTo(xpos,0); ctx.lineTo(xpos, canvas.height); ctx.stroke();
+        }
+        for (let y = 0; y <= ROWS; y++){
+          const ypos = y * cellH + 0.5;
+          ctx.beginPath(); ctx.moveTo(0,ypos); ctx.lineTo(canvas.width, ypos); ctx.stroke();
+        }
+      }
+    }
+
+    // Animation loop controlling updates per second (speed)
+    function loop(ts){
+      if (!lastTick) lastTick = ts;
+      const interval = 1000 / fps;
+      if (running && ts - lastTick >= interval){
+        step();
+        lastTick = ts;
+      }
+      requestAnimationFrame(loop);
+    }
+
+    // UI hookup
+    startBtn.addEventListener('click', ()=>{
+      running = !running;
+      startBtn.textContent = running ? 'Pause' : 'Start';
+      updateStatus();
+    });
+
+    stepBtn.addEventListener('click', ()=>{ step(); });
+    randBtn.addEventListener('click', ()=>{ randomize(parseInt(densityInput.value,10)); });
+    clearBtn.addEventListener('click', ()=>{ clearGrid(); });
+    speedInput.addEventListener('input', ()=>{ fps = parseInt(speedInput.value,10); updateStatus(); });
+
+    // click-to-toggle cells
+    canvas.addEventListener('click', (ev)=>{
+      const rect = canvas.getBoundingClientRect();
+      // compute logical coordinates according to current transform
+      const scaleX = canvas.width / rect.width;
+      const scaleY = canvas.height / rect.height;
+      const cx = (ev.clientX - rect.left) * scaleX;
+      const cy = (ev.clientY - rect.top) * scaleY;
+      const x = Math.floor(cx / (canvas.width / COLS));
+      const y = Math.floor(cy / (canvas.height / ROWS));
+      const i = idx(x,y);
+      grid[i] = grid[i] ? 0 : 1;
+      aliveCount = grid.reduce((a,b)=>a+b,0);
+      render(); updateStatus();
+    });
+
+    function updateStatus(){
+      statusEl.textContent = `${COLS} × ${ROWS} — ${running ? 'running' : 'paused'} — gen: ${generation} — alive: ${aliveCount}`;
+    }
+
+    // Initialize
+    function init(){
+      // clear arrays
+      grid.fill(0);
+      nextGrid.fill(0);
+      resizeCanvas();
+      randomize(parseInt(densityInput.value,10));
+      updateStatus();
+      requestAnimationFrame(loop);
+    }
+
+    // Recompute canvas size on window resize
+    window.addEventListener('resize', ()=>{ resizeCanvas(); });
+
+    // allow space to toggle start/stop and R to randomize, C to clear
+    window.addEventListener('keydown', (e)=>{
+      if (e.code === 'Space') { e.preventDefault(); startBtn.click(); }
+      if (e.key.toLowerCase() === 'r') randBtn.click();
+      if (e.key.toLowerCase() === 'c') clearBtn.click();
+      if (e.key.toLowerCase() === 's') stepBtn.click();
+    });
+
+    // Start the app
+    init();
+  </script>
+</body>
+</html>
